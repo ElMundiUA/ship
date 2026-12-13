@@ -598,6 +598,21 @@ class Settings(BaseSettings):
     sendgrid_reply_to: str | None = Field(
         default=None, alias="SENDGRID_REPLY_TO"
     )
+    sequenzy_api_key: str | None = Field(
+        default=None, alias="SEQUENZY_API_KEY"
+    )
+    sequenzy_from_email: str | None = Field(
+        default=None, alias="SEQUENZY_FROM_EMAIL"
+    )
+    sequenzy_from_name: str = Field(
+        default="Ship", alias="SEQUENZY_FROM_NAME"
+    )
+    sequenzy_reply_to: str | None = Field(
+        default=None, alias="SEQUENZY_REPLY_TO"
+    )
+    sequenzy_api_url: str | None = Field(
+        default=None, alias="SEQUENZY_API_URL"
+    )
     # SendGrid's REST API has no nativ async client, so the SendGridSender
     # offloads the blocking call to a worker thread. This is the timeout
     # for that call; the FastAPI request that triggered the send already
@@ -636,10 +651,25 @@ class Settings(BaseSettings):
                     + ", ".join(missing)
                     + ". Set them or fall back to EMAIL_PROVIDER=log."
                 )
+        elif provider == "sequenzy":
+            missing = [
+                name
+                for name, value in (
+                    ("SEQUENZY_API_KEY", self.sequenzy_api_key),
+                    ("SEQUENZY_FROM_EMAIL", self.sequenzy_from_email),
+                )
+                if not (value or "").strip()
+            ]
+            if missing:
+                raise ValueError(
+                    "EMAIL_PROVIDER=sequenzy requires "
+                    + ", ".join(missing)
+                    + ". Set them or fall back to EMAIL_PROVIDER=log."
+                )
         elif provider not in {"log", "none"}:
             raise ValueError(
                 f"unknown EMAIL_PROVIDER {self.email_provider!r}; "
-                "expected one of: sendgrid, log, none"
+                "expected one of: sendgrid, sequenzy, log, none"
             )
         return self
 

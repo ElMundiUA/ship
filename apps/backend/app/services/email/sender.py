@@ -301,6 +301,98 @@ class SendGridEmailSender:
 
 
 # ---------------------------------------------------------------------------
+# Sequenzy implementation — optional HTTP API transport
+# ---------------------------------------------------------------------------
+
+DEFAULT_SEQUENZY_API_URL = "https://api.sequenzy.com/api/v1/transactional/send"
+
+
+def _format_address(addr: EmailAddress) -> str:
+    return f"{addr.name} <{addr.email}>" if addr.name else addr.email
+
+
+class SequenzyEmailSender:
+    """Sequenzy transactional HTTP API transport.
+
+    Uses Python's stdlib ``urllib.request`` inside :func:`asyncio.to_thread`
+    bounded by ``email_send_timeout_seconds`` so no extra dependencies are
+    required. Never raises on delivery errors; returns ``EmailDeliveryResult``.
+    """
+
+    provider = "sequenzy"
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        from_email: str,
+        from_name: str,
+        reply_to: str | None,
+        timeout_seconds: float,
+        api_url: str | None = None,
+    ) -> None:
+        if not api_key:
+            raise ValueError("SequenzyEmailSender requires a non-empty api_key")
+        if not from_email:
+            raise ValueError("SequenzyEmailSender requires a non-empty from_email")
+        self._api_key = api_key
+        self._from = EmailAddress(email=from_email, name=from_name)
+        self._reply_to = EmailAddress(email=reply_to) if reply_to else None
+        self._timeout = timeout_seconds
+        self._api_url = (api_url or "").strip() or DEFAULT_SEQUENZY_API_URL
+
+    async def send(self, message: EmailMessage) -> EmailDeliveryResult:
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(self._send_sync, message),
+                timeout=self._timeout,
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "email.sequenzy timed out to=%s subject=%r after %.1fs",
+                message.to.email,
+                message.subject,
+                self._timeout,
+            )
+            return EmailDeliveryResult(
+                sent=False,
+                provider=self.provider,
+                detail=f"timeout after {self._timeout:.1f}s",
+            )
+        except Exception as exc:  # noqa: BLE001 — vendor transport error surface
+            logger.exception(
+                "email.sequenzy raised to=%s subject=%r",
+                message.to.email,
+                message.subject,
+            )
+            return EmailDeliveryResult(
+                sent=False, provider=self.provider, detail=str(exc)
+            )
+
+    def _send_sync(self, message: EmailMessage) -> EmailDeliveryResult:
+        from .sequenzy_http import post_sequenzy_transactional
+
+        from_addr = message.from_addr or self._from
+        reply_to = message.reply_to or self._reply_to
+        sent, detail, message_id = post_sequenzy_transactional(
+            api_key=self._api_key,
+            from_header=_format_address(from_addr),
+            to_email=message.to.email,
+            subject=message.subject,
+            html_body=message.html,
+            reply_to=reply_to.email if reply_to is not None else None,
+            api_url=self._api_url,
+            timeout=self._timeout,
+        )
+        return EmailDeliveryResult(
+            sent=sent,
+            provider=self.provider,
+            detail=detail,
+            message_id=message_id,
+        )
+
+
+# ---------------------------------------------------------------------------
 # Factory + cache
 # ---------------------------------------------------------------------------
 
@@ -315,6 +407,15 @@ def _build_sender_from_settings(settings: Settings) -> EmailSender:
             from_name=settings.sendgrid_from_name or "Ship",
             reply_to=settings.sendgrid_reply_to,
             timeout_seconds=settings.email_send_timeout_seconds,
+        )
+    if provider == "sequenzy":
+        return SequenzyEmailSender(
+            api_key=settings.sequenzy_api_key or "",
+            from_email=settings.sequenzy_from_email or "",
+            from_name=settings.sequenzy_from_name or "Ship",
+            reply_to=settings.sequenzy_reply_to,
+            timeout_seconds=settings.email_send_timeout_seconds,
+            api_url=settings.sequenzy_api_url,
         )
     if provider == "none":
         return _NullEmailSender()
